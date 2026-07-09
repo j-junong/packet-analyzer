@@ -23,5 +23,6 @@ int main() {
         std::cout << "\n";
     }
 
+    pcap_freealldevs(all_devices); // Free the list of devices
     return 0;
 }
