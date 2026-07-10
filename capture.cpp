@@ -1,10 +1,37 @@
 #include <iostream>
 #include <pcap.h>
+#include <cstdint>
+#include <cstdio>
+
+struct EthernetHeader {
+    uint8_t dest_mac[6];
+    uint8_t src_mac[6];
+    uint16_t ethertype;
+} __attribute__((packed)); // Ensure no padding is added by the compiler
+
+void print_mac(const uint8_t* mac) {
+    printf("%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+}
 
 // Callback function to handle captured packets (Signature fixed by libpcap)
 void packet_handler(u_char* user, const struct pcap_pkthdr* header, const u_char* packet) {
-    std::cout << "Packet captured: Length = " << header->len << " bytes" << std::endl;
+    std::cout << "Original packet length = " << header->len << " bytes" << std::endl;
+
+    // Check if the packet is long enough to contain an Ethernet header
+    if (header->caplen < sizeof(EthernetHeader)) { 
+        std::cout << "Packet too short for Ethernet header" << std::endl;
+        return;
+    }
+
+    // Assign the packet data to an EthernetHeader pointer 
+    const EthernetHeader* eth = reinterpret_cast<const EthernetHeader*>(packet);
+
+    print_mac(eth->src_mac);
+    std::cout << " -> ";
+    print_mac(eth->dest_mac);
+    std::cout << " (" << header->len << " bytes)" << std::endl;
 }
+
 int main() {
     char errbuf[PCAP_ERRBUF_SIZE];
 
