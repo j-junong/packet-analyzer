@@ -3,6 +3,20 @@
 #include <cstdint>
 #include <cstdio>
 
+struct IPv4Header {
+    uint8_t  ihl : 4;        // Internet Header Length (4 bits)
+    uint8_t  version : 4;    // Version (4 bits)
+    uint8_t  tos;            // Type of Service
+    uint16_t total_length;
+    uint16_t identification;
+    uint16_t flags_fragment;
+    uint8_t  ttl;            // Time to Live
+    uint8_t  protocol;       
+    uint16_t checksum;
+    uint32_t src_ip;
+    uint32_t dest_ip;
+} __attribute__((packed));
+
 struct EthernetHeader {
     uint8_t dest_mac[6];
     uint8_t src_mac[6];
@@ -23,13 +37,45 @@ void packet_handler(u_char* user, const struct pcap_pkthdr* header, const u_char
         return;
     }
 
+    
     // Assign the packet data to an EthernetHeader pointer 
     const EthernetHeader* eth = reinterpret_cast<const EthernetHeader*>(packet);
-
+    
+    
     print_mac(eth->src_mac);
     std::cout << " -> ";
     print_mac(eth->dest_mac);
     std::cout << " (" << header->len << " bytes)" << std::endl;
+
+    // Check if the packet is an IPv4 packet (Ethertype 0x0800)
+    if (ntohs(eth->ethertype) != 0x0800) {
+        std::cout << "Not an IPv4 packet" << std::endl;
+        return;
+    }
+
+    if (header->caplen < sizeof(EthernetHeader) + sizeof(IPv4Header)) {
+        std::cout << "Packet too short for IPv4 header" << std::endl;
+        return;
+    }
+
+    // Start at the end of the Ethernet header to get the start of the IPv4 header (pointer arithmetic)
+    const IPv4Header* ip = reinterpret_cast<const IPv4Header*>(packet + sizeof(EthernetHeader));
+
+    size_t ip_header_len = ip->ihl * 4; // IHL is in 32-bit words convert to bytes (1 word = 32 bits)
+    if (ip_header_len < 20 || header->caplen < sizeof(EthernetHeader) + ip_header_len) {
+        std::cout << "Invalid IPv4 header length or truncated packet" << std::endl;
+        return;
+    }
+
+    char src_str[INET_ADDRSTRLEN];   // INET_ADDRSLEN = 16
+    char dest_str[INET_ADDRSTRLEN];
+    // Convert source IP and destination IP from hexadecimal bytes to strings
+    inet_ntop(AF_INET, &ip->src_ip, src_str, sizeof(src_str));
+    inet_ntop(AF_INET, &ip->dest_ip, dest_str, sizeof(dest_str));
+
+    std::cout << "IPv4 Packet: " << src_str << " -> " << dest_str 
+              << "  (Protocol: " << static_cast<int>(ip->protocol) 
+              << ", ttl: " << static_cast<int>(ip->ttl) << ")" << std::endl;
 }
 
 int main() {
