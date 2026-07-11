@@ -236,7 +236,7 @@ int main() {
     char errbuf[PCAP_ERRBUF_SIZE];
 
     // Open the network interface eth0 for packet capture
-    pcap_t* handle = pcap_open_live("lo", 65535, 1, 1000, errbuf); 
+    pcap_t* handle = pcap_open_live("eth0", 65535, 1, 1000, errbuf); 
     if (handle == nullptr) {
         std::cerr << "Error opening interface: " << errbuf << std::endl;
         return 1;
