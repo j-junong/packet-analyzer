@@ -3,6 +3,24 @@
 #include <cstdint>
 #include <cstdio>
 #include <map>
+#include <set>
+#include <ctime>
+
+struct ScanKey {
+    uint32_t src_ip;
+    uint32_t dest_ip;
+
+    bool operator<(const ScanKey& other) const {
+        return std::tie(src_ip, dest_ip) < std::tie(other.src_ip, other.dest_ip);
+    }
+};
+
+struct ScanTracker {
+    std::map<uint16_t, time_t> ports_seen; // Map of destination ports to the last time they were seen
+    bool alerted = false; // Flag to indicate if this source-destination pair has been alerted
+};
+
+std::map<ScanKey, ScanTracker> scan_table; // Map to track potential scans
 
 struct FlowStats {
     uint64_t packet_count = 0;  // Number of packets seen
@@ -64,6 +82,38 @@ struct EthernetHeader {
     uint16_t ethertype;
 } __attribute__((packed)); // Ensure no padding is added by the compiler
 
+const size_t SCAN_PORT_THRESHOLD = 15; // Number of unique ports to trigger a scan alert
+const time_t SCAN_WINDOW_SECONDS = 10; // Time window in seconds to consider for scanning
+
+void check_port_scan(uint32_t src_ip, uint32_t dest_ip, uint16_t dest_port, const char* src_str, const char* dest_str) {
+    ScanKey key{src_ip, dest_ip};
+    ScanTracker& tracker = scan_table[key];
+
+    time_t now = time(nullptr);
+    tracker.ports_seen[dest_port] = now;  // Record the time this port was seen
+
+    // Observations older than SCAN_WINDOW_SECONDS are removed
+    for (auto it = tracker.ports_seen.begin(); it != tracker.ports_seen.end();) {
+        if (now - it->second > SCAN_WINDOW_SECONDS) {
+            it = tracker.ports_seen.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    if (tracker.ports_seen.size() >= SCAN_PORT_THRESHOLD && !tracker.alerted) {
+        std::cout << "ALERT: Potential port scan detected: " << src_str << " -> " << dest_str
+                  << " hit " << tracker.ports_seen.size() << " distinct ports in "
+                  << SCAN_WINDOW_SECONDS << "s\n" << std::endl;
+        tracker.alerted = true; // Mark this source-destination pair as alerted
+    }
+
+    // Reset alert if the number of ports drops below the threshold
+    if (tracker.ports_seen.size() < SCAN_PORT_THRESHOLD) {
+        tracker.alerted = false;
+    }
+}
+
 void print_mac(const uint8_t* mac) {
     printf("%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
 }
@@ -119,7 +169,7 @@ void packet_handler(u_char* user, const struct pcap_pkthdr* header, const u_char
     const u_char* l4 = packet + sizeof(EthernetHeader) + ip_header_len; // Layer 4 header
     size_t l4_caplen = header->caplen - sizeof(EthernetHeader) - ip_header_len;
 
-    if (ip->protocol == 6) {            // TCP protocol
+    if (ip->protocol == 6) {   // TCP protocol
         if (l4_caplen < sizeof(TCPHeader)) {
             std::cout << "Truncated TCP header" << std::endl;
             return;
@@ -143,6 +193,11 @@ void packet_handler(u_char* user, const struct pcap_pkthdr* header, const u_char
         stats.packet_count++;
         stats.byte_count += header->len;
 
+        bool is_syn = (tcp->flags & 0x02) && !(tcp->flags & 0x10); // SYN set, ACK not set
+        if (is_syn) {
+            check_port_scan(ntohl(ip->src_ip), ntohl(ip->dest_ip), ntohs(tcp->dest_port), src_str, dest_str);
+        }
+
         std::cout << "  TCP " << src_str << ":" << ntohs(tcp->src_port)
                   << " -> " << dest_str << ":" << ntohs(tcp->dest_port)
                   << (tcp->flags & 0x02 ? " [SYN]" : "")
@@ -150,7 +205,7 @@ void packet_handler(u_char* user, const struct pcap_pkthdr* header, const u_char
                   << (tcp->flags & 0x01 ? " [FIN]" : "")
                   << (tcp->flags & 0x04 ? " [RST]" : "")
                   << std::endl;
-    } else if (ip->protocol == 17) {    // UDP protocol
+    } else if (ip->protocol == 17) {  // UDP protocol
         if (l4_caplen < sizeof(UDPHeader)) {
             std::cout << "Truncated UDP header" << std::endl;
             return;
@@ -181,14 +236,14 @@ int main() {
     char errbuf[PCAP_ERRBUF_SIZE];
 
     // Open the network interface eth0 for packet capture
-    pcap_t* handle = pcap_open_live("eth0", 65535, 1, 1000, errbuf); 
+    pcap_t* handle = pcap_open_live("lo", 65535, 1, 1000, errbuf); 
     if (handle == nullptr) {
         std::cerr << "Error opening interface: " << errbuf << std::endl;
         return 1;
     }
 
     std::cout << "Capturing packets on eth0... (Ctrl+C to stop)" << std::endl;
-    pcap_loop(handle, 100, packet_handler, nullptr); // Call packet_handler until 100 packets
+    pcap_loop(handle, -1, packet_handler, nullptr); // Call packet_handler until interrupted
 
     std::cout << "\n=== Flow Table (" << flow_table.size() << " flows) ===" << std::endl;
     for (const auto& [key, stats] : flow_table) {
