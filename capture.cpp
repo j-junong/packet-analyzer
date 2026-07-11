@@ -2,6 +2,28 @@
 #include <pcap.h>
 #include <cstdint>
 #include <cstdio>
+#include <map>
+
+struct FlowStats {
+    uint64_t packet_count = 0;  // Number of packets seen
+    uint64_t byte_count = 0;    // Total bytes seen
+};
+
+struct FlowKey {
+    uint32_t src_ip;
+    uint32_t dest_ip;
+    uint16_t src_port;
+    uint16_t dest_port;
+    uint8_t protocol;
+
+    // Overload the equality operator for FlowKey for sorting in std::map
+    bool operator<(const FlowKey& other) const {
+        return std::tie(src_ip, dest_ip, src_port, dest_port, protocol) <
+               std::tie(other.src_ip, other.dest_ip, other.src_port, other.dest_port, other.protocol);
+    }
+};
+
+std::map<FlowKey, FlowStats> flow_table; // Map to hold flow statistics
 
 struct TCPHeader {
     uint16_t src_port;
@@ -110,6 +132,17 @@ void packet_handler(u_char* user, const struct pcap_pkthdr* header, const u_char
             return;
         }
 
+        FlowKey key;
+        key.src_ip = ntohl(ip->src_ip);
+        key.dest_ip = ntohl(ip->dest_ip);
+        key.src_port = ntohs(tcp->src_port);
+        key.dest_port = ntohs(tcp->dest_port);
+        key.protocol = 6;
+
+        FlowStats& stats = flow_table[key];
+        stats.packet_count++;
+        stats.byte_count += header->len;
+
         std::cout << "  TCP " << src_str << ":" << ntohs(tcp->src_port)
                   << " -> " << dest_str << ":" << ntohs(tcp->dest_port)
                   << (tcp->flags & 0x02 ? " [SYN]" : "")
@@ -122,7 +155,20 @@ void packet_handler(u_char* user, const struct pcap_pkthdr* header, const u_char
             std::cout << "Truncated UDP header" << std::endl;
             return;
         }
+
         const UDPHeader* udp = reinterpret_cast<const UDPHeader*>(l4);
+
+        FlowKey key;
+        key.src_ip = ntohl(ip->src_ip);
+        key.dest_ip = ntohl(ip->dest_ip);
+        key.src_port = ntohs(udp->src_port);
+        key.dest_port = ntohs(udp->dest_port);
+        key.protocol = 17;
+
+        FlowStats& stats = flow_table[key];
+        stats.packet_count++;
+        stats.byte_count += header->len;
+        
         std::cout << "  UDP " << src_str << ":" << ntohs(udp->src_port)
                   << " -> " << dest_str << ":" << ntohs(udp->dest_port) << std::endl;
     } else {
@@ -142,7 +188,23 @@ int main() {
     }
 
     std::cout << "Capturing packets on eth0... (Ctrl+C to stop)" << std::endl;
-    pcap_loop(handle, 30, packet_handler, nullptr); // Call packet_handler until 10 packets
+    pcap_loop(handle, 100, packet_handler, nullptr); // Call packet_handler until 100 packets
+
+    std::cout << "\n=== Flow Table (" << flow_table.size() << " flows) ===" << std::endl;
+    for (const auto& [key, stats] : flow_table) {
+        char src[INET_ADDRSTRLEN];
+        char dst[INET_ADDRSTRLEN];
+        uint32_t s = htonl(key.src_ip);
+        uint32_t d = htonl(key.dest_ip);
+        inet_ntop(AF_INET, &s, src, sizeof(src));
+        inet_ntop(AF_INET, &d, dst, sizeof(dst));
+        std::cout << src << ":" << key.src_port << " -> "
+                  << dst << ":" << key.dest_port
+                  << " Protocol: " << static_cast<int>(key.protocol)
+                  << " Packets: " << stats.packet_count
+                  << " Bytes: " << stats.byte_count << std::endl;
+    }
+
     pcap_close(handle); // Close the handle after use
 
     return 0;
