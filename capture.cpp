@@ -3,6 +3,25 @@
 #include <cstdint>
 #include <cstdio>
 
+struct TCPHeader {
+    uint16_t src_port;
+    uint16_t dest_port;
+    uint32_t seq_num;
+    uint32_t ack_num;
+    uint8_t  data_offset_reserved;   // Upper 4 bits is data offset, lower 4 bits is reserved
+    uint8_t  flags;
+    uint16_t window;
+    uint16_t checksum;
+    uint16_t urgent;
+} __attribute__((packed));
+
+struct UDPHeader {
+    uint16_t src_port;
+    uint16_t dest_port;
+    uint16_t length;
+    uint16_t checksum;
+} __attribute__((packed));
+
 struct IPv4Header {
     uint8_t  ihl : 4;        // Internet Header Length (4 bits)
     uint8_t  version : 4;    // Version (4 bits)
@@ -37,10 +56,8 @@ void packet_handler(u_char* user, const struct pcap_pkthdr* header, const u_char
         return;
     }
 
-    
     // Assign the packet data to an EthernetHeader pointer 
     const EthernetHeader* eth = reinterpret_cast<const EthernetHeader*>(packet);
-    
     
     print_mac(eth->src_mac);
     std::cout << " -> ";
@@ -76,6 +93,42 @@ void packet_handler(u_char* user, const struct pcap_pkthdr* header, const u_char
     std::cout << "IPv4 Packet: " << src_str << " -> " << dest_str 
               << "  (Protocol: " << static_cast<int>(ip->protocol) 
               << ", ttl: " << static_cast<int>(ip->ttl) << ")" << std::endl;
+
+    const u_char* l4 = packet + sizeof(EthernetHeader) + ip_header_len; // Layer 4 header
+    size_t l4_caplen = header->caplen - sizeof(EthernetHeader) - ip_header_len;
+
+    if (ip->protocol == 6) {            // TCP protocol
+        if (l4_caplen < sizeof(TCPHeader)) {
+            std::cout << "Truncated TCP header" << std::endl;
+            return;
+        }
+        const TCPHeader* tcp = reinterpret_cast<const TCPHeader*>(l4);
+        // Shift bits down by 4 to get the data offset then convert to bytes (1 word = 4 bytes)
+        size_t tcp_header_len = (tcp->data_offset_reserved >> 4) * 4; 
+        if (tcp_header_len < 20 || tcp_header_len > l4_caplen) {
+            std::cout << "Bad TCP data offset" << std::endl;
+            return;
+        }
+
+        std::cout << "  TCP " << src_str << ":" << ntohs(tcp->src_port)
+                  << " -> " << dest_str << ":" << ntohs(tcp->dest_port)
+                  << (tcp->flags & 0x02 ? " [SYN]" : "")
+                  << (tcp->flags & 0x10 ? " [ACK]" : "")
+                  << (tcp->flags & 0x01 ? " [FIN]" : "")
+                  << (tcp->flags & 0x04 ? " [RST]" : "")
+                  << std::endl;
+    } else if (ip->protocol == 17) {    // UDP protocol
+        if (l4_caplen < sizeof(UDPHeader)) {
+            std::cout << "Truncated UDP header" << std::endl;
+            return;
+        }
+        const UDPHeader* udp = reinterpret_cast<const UDPHeader*>(l4);
+        std::cout << "  UDP " << src_str << ":" << ntohs(udp->src_port)
+                  << " -> " << dest_str << ":" << ntohs(udp->dest_port) << std::endl;
+    } else {
+        std::cout << "Unknown Layer 4 protocol: " << static_cast<int>(ip->protocol) << std::endl;
+    }
+
 }
 
 int main() {
@@ -89,7 +142,7 @@ int main() {
     }
 
     std::cout << "Capturing packets on eth0... (Ctrl+C to stop)" << std::endl;
-    pcap_loop(handle, 10, packet_handler, nullptr); // Call packet_handler until 10 packets
+    pcap_loop(handle, 30, packet_handler, nullptr); // Call packet_handler until 10 packets
     pcap_close(handle); // Close the handle after use
 
     return 0;
