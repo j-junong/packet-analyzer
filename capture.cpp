@@ -10,6 +10,7 @@
 #include <fstream>
 #include <vector>
 #include "src/headers.h"
+#include "src/flow-tracker.h"
 
 std::ofstream alert_file;
 
@@ -17,47 +18,19 @@ using json = nlohmann::json;
 
 struct ScanKey {
     uint32_t src_ip;
-    uint32_t dest_ip;
+    uint32_t dst_ip;
 
     bool operator<(const ScanKey& other) const {
-        return std::tie(src_ip, dest_ip) < std::tie(other.src_ip, other.dest_ip);
+        return std::tie(src_ip, dst_ip) < std::tie(other.src_ip, other.dst_ip);
     }
 };
 
 struct ScanTracker {
-    std::map<uint16_t, time_t> ports_seen; // Map of destination ports to the last time they were seen
-    bool alerted = false; // Flag to indicate if this source-destination pair has been alerted
+    std::map<uint16_t, time_t> ports_seen; // Map of dstination ports to the last time they were seen
+    bool alerted = false; // Flag to indicate if this source-dstination pair has been alerted
 };
 
 std::map<ScanKey, ScanTracker> scan_table; // Map to track potential scans
-
-struct FlowStats {
-    uint64_t packet_count = 0;  // Number of packets seen
-    uint64_t byte_count = 0;    // Total bytes seen
-};
-
-struct FlowKey {
-    uint32_t src_ip;
-    uint32_t dest_ip;
-    uint16_t src_port;
-    uint16_t dest_port;
-    uint8_t protocol;
-
-    // Overload the equality operator for FlowKey for sorting in std::map
-    bool operator<(const FlowKey& other) const {
-        return std::tie(src_ip, dest_ip, src_port, dest_port, protocol) <
-               std::tie(other.src_ip, other.dest_ip, other.src_port, other.dest_port, other.protocol);
-    }
-};
-
-std::map<FlowKey, FlowStats> flow_table; // Map to hold flow statistics
-
-
-
-
-
-
-
 
 std::string iso8601_now() {
     time_t now = time(nullptr);
@@ -71,13 +44,13 @@ std::string iso8601_now() {
 const size_t SCAN_PORT_THRESHOLD = 15; // Number of unique ports to trigger a scan alert
 const time_t SCAN_WINDOW_SECONDS = 10; // Time window in seconds to consider for scanning
 
-void write_alert(const char* src_str, const char* dest_str, const std::vector<uint16_t>& ports_hit) {
+void write_alert(const char* src_str, const char* dst_str, const std::vector<uint16_t>& ports_hit) {
     json alert;
     alert["timestamp"]      = iso8601_now();
     alert["detection_type"] = "port_scan";
     alert["severity"]       = "high";
     alert["src_ip"]         = src_str;
-    alert["dest_ip"]        = dest_str;
+    alert["dst_ip"]        = dst_str;
     alert["evidence"] = {
         {"distinct_ports_hit", ports_hit.size()},
         {"window_seconds",     SCAN_WINDOW_SECONDS},
@@ -88,12 +61,12 @@ void write_alert(const char* src_str, const char* dest_str, const std::vector<ui
     alert_file.flush(); 
 }
 
-void check_port_scan(uint32_t src_ip, uint32_t dest_ip, uint16_t dest_port, const char* src_str, const char* dest_str) {
-    ScanKey key{src_ip, dest_ip};
+void check_port_scan(uint32_t src_ip, uint32_t dst_ip, uint16_t dst_port, const char* src_str, const char* dst_str) {
+    ScanKey key{src_ip, dst_ip};
     ScanTracker& tracker = scan_table[key];
 
     time_t now = time(nullptr);
-    tracker.ports_seen[dest_port] = now;  // Record the time this port was seen
+    tracker.ports_seen[dst_port] = now;  // Record the time this port was seen
 
     // Observations older than SCAN_WINDOW_SECONDS are removed
     for (auto it = tracker.ports_seen.begin(); it != tracker.ports_seen.end();) {
@@ -110,11 +83,11 @@ void check_port_scan(uint32_t src_ip, uint32_t dest_ip, uint16_t dest_port, cons
             ports_hit.push_back(port);
         }
 
-        std::cout << "\n[ALERT] Port scan detected: " << src_str << " -> " << dest_str 
+        std::cout << "\n[ALERT] Port scan detected: " << src_str << " -> " << dst_str 
                   << " hit " << ports_hit.size() << " distinct ports\n" << std::endl;
 
-        write_alert(src_str, dest_str, ports_hit);
-        tracker.alerted = true; // Mark this source-destination pair as alerted
+        write_alert(src_str, dst_str, ports_hit);
+        tracker.alerted = true; // Mark this source-dstination pair as alerted
     }
 
     // Reset alert if the number of ports drops below the threshold
@@ -142,7 +115,7 @@ void packet_handler(u_char* user, const struct pcap_pkthdr* header, const u_char
     
     print_mac(eth->src_mac);
     std::cout << " -> ";
-    print_mac(eth->dest_mac);
+    print_mac(eth->dst_mac);
     std::cout << " (" << header->len << " bytes)" << std::endl;
 
     // Check if the packet is an IPv4 packet (Ethertype 0x0800)
@@ -166,12 +139,12 @@ void packet_handler(u_char* user, const struct pcap_pkthdr* header, const u_char
     }
 
     char src_str[INET_ADDRSTRLEN];   // INET_ADDRSLEN = 16
-    char dest_str[INET_ADDRSTRLEN];
-    // Convert source IP and destination IP from hexadecimal bytes to strings
+    char dst_str[INET_ADDRSTRLEN];
+    // Convert source IP and dstination IP from hexadecimal bytes to strings
     inet_ntop(AF_INET, &ip->src_ip, src_str, sizeof(src_str));
-    inet_ntop(AF_INET, &ip->dest_ip, dest_str, sizeof(dest_str));
+    inet_ntop(AF_INET, &ip->dst_ip, dst_str, sizeof(dst_str));
 
-    std::cout << "IPv4 Packet: " << src_str << " -> " << dest_str 
+    std::cout << "IPv4 Packet: " << src_str << " -> " << dst_str 
               << "  (Protocol: " << static_cast<int>(ip->protocol) 
               << ", ttl: " << static_cast<int>(ip->ttl) << ")" << std::endl;
 
@@ -191,24 +164,15 @@ void packet_handler(u_char* user, const struct pcap_pkthdr* header, const u_char
             return;
         }
 
-        FlowKey key;
-        key.src_ip = ntohl(ip->src_ip);
-        key.dest_ip = ntohl(ip->dest_ip);
-        key.src_port = ntohs(tcp->src_port);
-        key.dest_port = ntohs(tcp->dest_port);
-        key.protocol = 6;
-
-        FlowStats& stats = flow_table[key];
-        stats.packet_count++;
-        stats.byte_count += header->len;
+        update_flow(ntohl(ip->src_ip), ntohl(ip->dst_ip), ntohs(tcp->src_port), ntohs(tcp->dst_port), 6, header->len);
 
         bool is_syn = (tcp->flags & 0x02) && !(tcp->flags & 0x10); // SYN set, ACK not set
         if (is_syn) {
-            check_port_scan(ntohl(ip->src_ip), ntohl(ip->dest_ip), ntohs(tcp->dest_port), src_str, dest_str);
+            check_port_scan(ntohl(ip->src_ip), ntohl(ip->dst_ip), ntohs(tcp->dst_port), src_str, dst_str);
         }
 
         std::cout << "  TCP " << src_str << ":" << ntohs(tcp->src_port)
-                  << " -> " << dest_str << ":" << ntohs(tcp->dest_port)
+                  << " -> " << dst_str << ":" << ntohs(tcp->dst_port)
                   << (tcp->flags & 0x02 ? " [SYN]" : "")
                   << (tcp->flags & 0x10 ? " [ACK]" : "")
                   << (tcp->flags & 0x01 ? " [FIN]" : "")
@@ -222,19 +186,10 @@ void packet_handler(u_char* user, const struct pcap_pkthdr* header, const u_char
 
         const UDPHeader* udp = reinterpret_cast<const UDPHeader*>(l4);
 
-        FlowKey key;
-        key.src_ip = ntohl(ip->src_ip);
-        key.dest_ip = ntohl(ip->dest_ip);
-        key.src_port = ntohs(udp->src_port);
-        key.dest_port = ntohs(udp->dest_port);
-        key.protocol = 17;
-
-        FlowStats& stats = flow_table[key];
-        stats.packet_count++;
-        stats.byte_count += header->len;
+        update_flow(ntohl(ip->src_ip), ntohl(ip->dst_ip), ntohs(udp->src_port), ntohs(udp->dst_port), 17, header->len);
         
         std::cout << "  UDP " << src_str << ":" << ntohs(udp->src_port)
-                  << " -> " << dest_str << ":" << ntohs(udp->dest_port) << std::endl;
+                  << " -> " << dst_str << ":" << ntohs(udp->dst_port) << std::endl;
     } else {
         std::cout << "Unknown Layer 4 protocol: " << static_cast<int>(ip->protocol) << std::endl;
     }
@@ -263,20 +218,7 @@ int main() {
 
     alert_file.close(); // Close the alert file after use
 
-    std::cout << "\n=== Flow Table (" << flow_table.size() << " flows) ===" << std::endl;
-    for (const auto& [key, stats] : flow_table) {
-        char src[INET_ADDRSTRLEN];
-        char dst[INET_ADDRSTRLEN];
-        uint32_t s = htonl(key.src_ip);
-        uint32_t d = htonl(key.dest_ip);
-        inet_ntop(AF_INET, &s, src, sizeof(src));
-        inet_ntop(AF_INET, &d, dst, sizeof(dst));
-        std::cout << src << ":" << key.src_port << " -> "
-                  << dst << ":" << key.dest_port
-                  << " Protocol: " << static_cast<int>(key.protocol)
-                  << " Packets: " << stats.packet_count
-                  << " Bytes: " << stats.byte_count << std::endl;
-    }
+    print_flow_table(); // Print the flow table before exiting
 
     pcap_close(handle); // Close the handle after use
 

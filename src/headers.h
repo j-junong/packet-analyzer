@@ -4,7 +4,7 @@
 #include <cstdint>
 
 struct EthernetHeader {
-    uint8_t dest_mac[6];
+    uint8_t dst_mac[6];
     uint8_t src_mac[6];
     uint16_t ethertype;
 } __attribute__((packed)); // Ensure no padding is added by the compiler
@@ -20,12 +20,12 @@ struct IPv4Header {
     uint8_t  protocol;       
     uint16_t checksum;
     uint32_t src_ip;
-    uint32_t dest_ip;
+    uint32_t dst_ip;
 } __attribute__((packed));
 
 struct TCPHeader {
     uint16_t src_port;
-    uint16_t dest_port;
+    uint16_t dst_port;
     uint32_t seq_num;
     uint32_t ack_num;
     uint8_t  data_offset_reserved;   // Upper 4 bits is data offset, lower 4 bits is reserved
@@ -37,7 +37,7 @@ struct TCPHeader {
 
 struct UDPHeader {
     uint16_t src_port;
-    uint16_t dest_port;
+    uint16_t dst_port;
     uint16_t length;
     uint16_t checksum;
 } __attribute__((packed));
