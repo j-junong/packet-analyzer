@@ -7,94 +7,11 @@
 #include <ctime>
 #include <string>
 #include "json.hpp"
-#include <fstream>
-#include <vector>
 #include "src/headers.h"
 #include "src/flow-tracker.h"
+#include "src/detector.h"
+#include "src/alert.h"
 
-std::ofstream alert_file;
-
-using json = nlohmann::json;
-
-struct ScanKey {
-    uint32_t src_ip;
-    uint32_t dst_ip;
-
-    bool operator<(const ScanKey& other) const {
-        return std::tie(src_ip, dst_ip) < std::tie(other.src_ip, other.dst_ip);
-    }
-};
-
-struct ScanTracker {
-    std::map<uint16_t, time_t> ports_seen; // Map of dstination ports to the last time they were seen
-    bool alerted = false; // Flag to indicate if this source-dstination pair has been alerted
-};
-
-std::map<ScanKey, ScanTracker> scan_table; // Map to track potential scans
-
-std::string iso8601_now() {
-    time_t now = time(nullptr);
-    char buf[32];
-    struct tm tm_utc;
-    gmtime_r(&now, &tm_utc);
-    strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &tm_utc);
-    return std::string(buf);
-}
-
-const size_t SCAN_PORT_THRESHOLD = 15; // Number of unique ports to trigger a scan alert
-const time_t SCAN_WINDOW_SECONDS = 10; // Time window in seconds to consider for scanning
-
-void write_alert(const char* src_str, const char* dst_str, const std::vector<uint16_t>& ports_hit) {
-    json alert;
-    alert["timestamp"]      = iso8601_now();
-    alert["detection_type"] = "port_scan";
-    alert["severity"]       = "high";
-    alert["src_ip"]         = src_str;
-    alert["dst_ip"]        = dst_str;
-    alert["evidence"] = {
-        {"distinct_ports_hit", ports_hit.size()},
-        {"window_seconds",     SCAN_WINDOW_SECONDS},
-        {"ports",              ports_hit}
-    };
-
-    alert_file << alert.dump() << std::endl; // Write the JSON alert to the file
-    alert_file.flush(); 
-}
-
-void check_port_scan(uint32_t src_ip, uint32_t dst_ip, uint16_t dst_port, const char* src_str, const char* dst_str) {
-    ScanKey key{src_ip, dst_ip};
-    ScanTracker& tracker = scan_table[key];
-
-    time_t now = time(nullptr);
-    tracker.ports_seen[dst_port] = now;  // Record the time this port was seen
-
-    // Observations older than SCAN_WINDOW_SECONDS are removed
-    for (auto it = tracker.ports_seen.begin(); it != tracker.ports_seen.end();) {
-        if (now - it->second > SCAN_WINDOW_SECONDS) {
-            it = tracker.ports_seen.erase(it);
-        } else {
-            ++it;
-        }
-    }
-
-    if (tracker.ports_seen.size() >= SCAN_PORT_THRESHOLD && !tracker.alerted) {
-        std::vector<uint16_t> ports_hit;
-        for (const auto& [port, timestamp] : tracker.ports_seen) {
-            ports_hit.push_back(port);
-        }
-
-        std::cout << "\n[ALERT] Port scan detected: " << src_str << " -> " << dst_str 
-                  << " hit " << ports_hit.size() << " distinct ports\n" << std::endl;
-
-        write_alert(src_str, dst_str, ports_hit);
-        tracker.alerted = true; // Mark this source-dstination pair as alerted
-    }
-
-    // Reset alert if the number of ports drops below the threshold
-    if (tracker.ports_seen.size() < SCAN_PORT_THRESHOLD) {
-        tracker.alerted = false;
-    }
-}
 
 void print_mac(const uint8_t* mac) {
     printf("%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
@@ -208,18 +125,10 @@ int main() {
 
     std::cout << "Capturing packets on eth0... (Ctrl+C to stop)" << std::endl;
 
-    alert_file.open("alerts.jsonl", std::ios::app);
-    if (!alert_file.is_open()) {
-        std::cerr << "Error opening alerts.jsonl for writing" << std::endl;
-        return 1;
-    }
-
+    open_alert_file("alerts.jsonl"); // Open the alert file for writing
     pcap_loop(handle, -1, packet_handler, nullptr); // Call packet_handler until interrupted
-
-    alert_file.close(); // Close the alert file after use
-
     print_flow_table(); // Print the flow table before exiting
-
+    close_alert_file(); // Close the alert file after use
     pcap_close(handle); // Close the handle after use
 
     return 0;
